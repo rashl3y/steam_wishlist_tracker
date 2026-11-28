@@ -10,7 +10,7 @@ Handles title matching issues:
 - Extracts actual title from page content
 """
 
-import cloudscraper
+from curl_cffi import requests as cffi_requests
 from bs4 import BeautifulSoup
 import re
 from typing import Optional, Dict
@@ -21,6 +21,10 @@ import random
 
 LOADED_BASE = "https://www.loaded.com"
 LOADED_TIMEOUT = 20
+
+
+class LoadedBlocked(Exception):
+    """Loaded.com blocked or errored a request (not the same as the game being unlisted)."""
 
 # Rate limiting - adaptive
 _last_request_time = 0
@@ -36,9 +40,7 @@ HEADERS = {
 }
 
 # Cloudscraper session to bypass Cloudflare JS challenges
-_scraper = cloudscraper.create_scraper(
-    browser={'browser': 'chrome', 'platform': 'windows', 'mobile': False}
-)
+_scraper = cffi_requests.Session(impersonate="chrome")
 
 
 def _enforce_rate_limit():
@@ -77,7 +79,8 @@ def _handle_rate_limit_error():
 
 def _reset_rate_limit_on_success():
     """Called on successful request. Resets error counter."""
-    global _consecutive_errors
+    global _consecutive_errors, _min_delay_seconds
+    _min_delay_seconds = 3.0
     if _consecutive_errors > 0:
         print(f"[Loaded] [OK] Recovery: rate limit resolved, back to normal")
         _consecutive_errors = 0
@@ -268,6 +271,8 @@ def scrape_game_price(game_title: str, platform: str = "pc", drm: str = "steam")
             wildcard_url = search_loaded_with_wildcards(game_title, platform, drm)
             if wildcard_url:
                 resp = _scraper.get(wildcard_url, headers=HEADERS, timeout=LOADED_TIMEOUT)
+                if resp.status_code == 403:
+                    raise LoadedBlocked("403 on wildcard page")
                 if resp.status_code != 200:
                     return None
             else:
@@ -277,12 +282,15 @@ def scrape_game_price(game_title: str, platform: str = "pc", drm: str = "steam")
         if resp.status_code == 403:
             print(f"[Loaded] 403 Forbidden - IP rate limited")
             _handle_rate_limit_error()
-            return None
+            _enforce_rate_limit()
+            resp = _scraper.get(url, headers=HEADERS, timeout=LOADED_TIMEOUT)
+            if resp.status_code == 403:
+                raise LoadedBlocked("403 from Loaded.com")
         
         # Other errors
         if resp.status_code != 200:
             print(f"[Loaded] HTTP {resp.status_code}")
-            return None
+            raise LoadedBlocked(f"HTTP {resp.status_code}")
         
         resp.raise_for_status()
         html = resp.text
@@ -321,12 +329,11 @@ def scrape_game_price(game_title: str, platform: str = "pc", drm: str = "steam")
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
     
-    except cloudscraper.exceptions.CloudflareChallengeError as e:
-        print(f"[Loaded] Cloudflare challenge failed: {game_title}: {e}")
-        return None
+    except LoadedBlocked:
+        raise
     except Exception as e:
         print(f"[Loaded] Error: {game_title}: {e}")
-        return None
+        raise LoadedBlocked(str(e))
 
 
 def search_loaded_with_wildcards(game_title: str, platform: str = "pc", drm: str = "steam") -> Optional[str]:
@@ -375,13 +382,18 @@ def search_loaded_with_wildcards(game_title: str, platform: str = "pc", drm: str
     for pattern in patterns:
         url = f"{LOADED_BASE}/{pattern}"
         try:
+            time.sleep(random.uniform(0.6, 1.2))
             resp = _scraper.get(url, headers=HEADERS, timeout=LOADED_TIMEOUT, allow_redirects=False)
+            if resp.status_code == 403:
+                raise LoadedBlocked("403 during wildcard lookup")
             if resp.status_code == 200:
                 # Verify URL contains -pc- (skip Xbox, PSN, etc.)
                 if '-pc-' in url:
                     print(f"[Loaded] Wildcard match found: {url}")
                     return url
-        except:
+        except LoadedBlocked:
+            raise
+        except Exception:
             pass
     
     # If no pattern matched, fall back to search
