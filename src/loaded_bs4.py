@@ -17,17 +17,16 @@ from typing import Optional, Dict
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 import time
+import random
 
 LOADED_BASE = "https://www.loaded.com"
 LOADED_TIMEOUT = 20
 
 # Rate limiting - adaptive
 _last_request_time = 0
-_min_delay_seconds = 1.0  # Start aggressive (1 second)
-_rate_limited = False  # Track if we hit 403 (rate limited)
-_consecutive_errors = 0  # Track consecutive 403s
-
-# # Headers -------------------------------------------------------------------
+_min_delay_seconds = 3.0  # Start conservatively
+_rate_limited = False
+_consecutive_errors = 0
 
 HEADERS = {
     'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8',
@@ -36,20 +35,22 @@ HEADERS = {
     'Cache-Control': 'max-age=0',
 }
 
-# Use cloudscraper to bypass Cloudflare JS challenges
+# Cloudscraper session to bypass Cloudflare JS challenges
 _scraper = cloudscraper.create_scraper(
     browser={'browser': 'chrome', 'platform': 'windows', 'mobile': False}
 )
 
 
 def _enforce_rate_limit():
-    """Enforce minimum delay between requests (adaptive based on 403 errors)."""
+    """Enforce minimum delay between requests with random jitter to avoid bot detection."""
     global _last_request_time, _min_delay_seconds
     now = time.time()
     elapsed = now - _last_request_time
-    if elapsed < _min_delay_seconds:
-        wait_time = _min_delay_seconds - elapsed
-        if wait_time > 0.1:  # Only log if significant wait
+    jitter = random.uniform(0.5, 1.5)
+    effective_delay = _min_delay_seconds * jitter
+    if elapsed < effective_delay:
+        wait_time = effective_delay - elapsed
+        if wait_time > 0.1:
             print(f"[Loaded] Rate limit: waiting {wait_time:.1f}s...")
         time.sleep(wait_time)
     _last_request_time = time.time()
@@ -324,12 +325,7 @@ def scrape_game_price(game_title: str, platform: str = "pc", drm: str = "steam")
         print(f"[Loaded] Cloudflare challenge failed: {game_title}: {e}")
         return None
     except Exception as e:
-        if "Timeout" in str(type(e).__name__):
-            print(f"[Loaded] Timeout: {game_title}")
-        elif "ConnectionError" in str(type(e).__name__):
-            print(f"[Loaded] Connection error: {game_title}")
-        else:
-            print(f"[Loaded] Error: {game_title}: {e}")
+        print(f"[Loaded] Error: {game_title}: {e}")
         return None
 
 
@@ -360,14 +356,18 @@ def search_loaded_with_wildcards(game_title: str, platform: str = "pc", drm: str
     
     # Try common patterns
     patterns = [
-        f"{normalized_title}-{platform}-{drm}",  # Exact
-        f"{normalized_title}-2024-{platform}-{drm}",  # With current year
-        f"{normalized_title}-2023-{platform}-{drm}",  # Previous year
-        f"{normalized_title}-2022-{platform}-{drm}",  # 2 years ago
-        f"{normalized_title}-deluxe-{platform}-{drm}",  # Deluxe edition
-        f"{normalized_title}-ultimate-{platform}-{drm}",  # Ultimate edition
-        f"{normalized_title}-standard-{platform}-{drm}",  # Standard edition
-        f"{normalized_title}-{platform}-{drm}-cd-key",  # CD key variant
+        f"{normalized_title}-{platform}-{drm}",              # Exact
+        f"{normalized_title}-{platform}-{drm}-eu",           # EU regional
+        f"{normalized_title}-{platform}-{drm}-uk",           # UK regional
+        f"{normalized_title}-{platform}-{drm}-ww",           # Worldwide
+        f"{normalized_title}-2024-{platform}-{drm}",         # With current year
+        f"{normalized_title}-2023-{platform}-{drm}",         # Previous year
+        f"{normalized_title}-2022-{platform}-{drm}",         # 2 years ago
+        f"{normalized_title}-deluxe-{platform}-{drm}",       # Deluxe edition
+        f"{normalized_title}-ultimate-{platform}-{drm}",     # Ultimate edition
+        f"{normalized_title}-standard-{platform}-{drm}",     # Standard edition
+        f"{normalized_title}-{platform}-{drm}-cd-key",       # CD key variant
+        f"{normalized_title}-{platform}-{drm}-eu-cd-key",    # EU CD key variant
     ]
     
     print(f"[Loaded] Trying wildcard patterns for: {game_title}")
